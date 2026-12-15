@@ -1,0 +1,69 @@
+# Daily dependency updates for every own service. Minor and patch updates are
+# grouped into one pull request per ecosystem; major updates come one by one.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    groups:
+      github-actions:
+        update-types: [minor, patch]
+
+  # Base images of every service's Dockerfile.
+  - package-ecosystem: docker
+    directories:
+      - /demo/calculator
+      - /demo/calculator-frontend
+      - /demo/customer
+      - /demo/customer-frontend
+      - /demo/messages
+      - /demo/messages-frontend
+      - /demo/democomp
+      - /demo/democomp-frontend
+      - /demo/order
+      - /demo/order-frontend
+      - /demo/pricing
+      - /demo/pricing-frontend
+      - /demo/product
+      - /demo/product-frontend
+      - /demo/root
+      - /demo/seed
+    schedule:
+      interval: daily
+    groups:
+      docker:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directories:
+      - /demo/customer
+      - /demo/customer-frontend
+      - /demo/messages
+      - /demo/messages-frontend
+      - /demo/democomp
+      - /demo/democomp-frontend
+      - /demo/order
+      - /demo/order-frontend
+      - /demo/pricing
+      - /demo/pricing-frontend
+      - /demo/product
+      - /demo/product-frontend
+      - /demo/root
+      - /demo/seed
+    schedule:
+      interval: daily
+    groups:
+      gomod:
+        update-types: [minor, patch]
+
+  - package-ecosystem: nuget
+    directories:
+      - /demo/calculator
+      - /demo/calculator-frontend
+    schedule:
+      interval: daily
+    groups:
+      nuget:
+        update-types: [minor, patch]

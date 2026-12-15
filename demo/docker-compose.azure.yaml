@@ -1,0 +1,36 @@
+# Runs the demo against a real Azure Service Bus namespace instead of the local emulator:
+#
+#   docker compose -f docker-compose.yaml -f docker-compose.azure.yaml up -d --build
+#
+# SERVICEBUS_CONNECTION_STRING in demo/.env must belong to a SAS rule with Send and
+# Listen rights on a namespace that already has the topics and subscriptions from
+# servicebus/config.json (services do not create entities).
+
+x-servicebus-azure: &servicebus-azure
+  SERVICEBUS_CONNECTION_STRING: "${SERVICEBUS_CONNECTION_STRING:?Set SERVICEBUS_CONNECTION_STRING in demo/.env}"
+
+services:
+  servicebus-sql:
+    profiles: [emulator]
+
+  servicebus:
+    profiles: [emulator]
+
+  servicebus-ready:
+    entrypoint: ["/bin/sh", "-c", "exit 0"]
+    depends_on: !reset {}
+
+  customer:
+    environment: *servicebus-azure
+  product:
+    environment: *servicebus-azure
+  pricing:
+    environment: *servicebus-azure
+  order:
+    environment: *servicebus-azure
+  democomp:
+    environment: *servicebus-azure
+  calculator:
+    environment: *servicebus-azure
+  messages:
+    environment: *servicebus-azure

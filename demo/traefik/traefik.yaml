@@ -1,0 +1,156 @@
+http:
+  routers:
+    health-probes:
+      rule: "PathRegexp(`^/(health|healthz|ready|readyz|live|livez)/?$`)"
+      service: root
+      priority: 120
+      observability:
+        tracing: false
+        accessLogs: false
+        metrics: false
+    observability-login:
+      rule: "Path(`/observability`) || Path(`/observability/`) || Path(`/observability/login`) || Path(`/observability/web/login`) || (PathPrefix(`/observability/web/`) && HeaderRegexp(`Accept`, `text/html`))"
+      service: root
+      priority: 110
+      observability:
+        tracing: false
+    observability:
+      rule: "PathPrefix(`/observability/`)"
+      service: openobserve
+      priority: 100
+      observability:
+        tracing: false
+    customer-api:
+      rule: "PathPrefix(`/customer/api`)"
+      service: customer-api
+      priority: 100
+    customer:
+      rule: "PathPrefix(`/customer`)"
+      service: customer
+      priority: 10
+    product-api:
+      rule: "PathPrefix(`/product/api`)"
+      service: product-api
+      priority: 100
+    product:
+      rule: "PathPrefix(`/product`)"
+      service: product
+      priority: 10
+    pricing-api:
+      rule: "PathPrefix(`/pricing/api`)"
+      service: pricing-api
+      priority: 100
+    pricing:
+      rule: "PathPrefix(`/pricing`)"
+      service: pricing
+      priority: 10
+    calculator-api:
+      rule: "PathPrefix(`/calculator/api`)"
+      service: calculator-api
+      priority: 100
+    calculator:
+      rule: "PathPrefix(`/calculator`)"
+      service: calculator
+      priority: 10
+    order-api:
+      rule: "PathPrefix(`/order/api`)"
+      service: order-api
+      priority: 100
+    order:
+      rule: "PathPrefix(`/order`)"
+      service: order
+      priority: 10
+    democomp-api:
+      rule: "PathPrefix(`/democomp/api`)"
+      service: democomp-api
+      priority: 100
+    democomp:
+      rule: "PathPrefix(`/democomp`)"
+      service: democomp
+      priority: 10
+    seed-api:
+      rule: "Path(`/seed/api`)"
+      service: seed-api
+      priority: 100
+    messages-api:
+      rule: "PathPrefix(`/messages/api`)"
+      service: messages-api
+      priority: 100
+    messages:
+      rule: "PathPrefix(`/messages`)"
+      service: messages
+      priority: 10
+    root:
+      rule: "PathPrefix(`/`)"
+      service: root
+      priority: 1
+
+  services:
+    openobserve:
+      loadBalancer:
+        servers:
+          - url: "http://openobserve:5080"
+    customer-api:
+      loadBalancer:
+        servers:
+          - url: "http://customer:8080"
+    customer:
+      loadBalancer:
+        servers:
+          - url: "http://customer-frontend:8080"
+    product-api:
+      loadBalancer:
+        servers:
+          - url: "http://product:8080"
+    product:
+      loadBalancer:
+        servers:
+          - url: "http://product-frontend:8080"
+    pricing-api:
+      loadBalancer:
+        servers:
+          - url: "http://pricing:8080"
+    pricing:
+      loadBalancer:
+        servers:
+          - url: "http://pricing-frontend:8080"
+    calculator-api:
+      loadBalancer:
+        servers:
+          - url: "http://calculator:8080"
+    calculator:
+      loadBalancer:
+        servers:
+          - url: "http://calculator-frontend:8080"
+    order-api:
+      loadBalancer:
+        servers:
+          - url: "http://order:8080"
+    order:
+      loadBalancer:
+        servers:
+          - url: "http://order-frontend:8080"
+    democomp-api:
+      loadBalancer:
+        servers:
+          - url: "http://democomp:8080"
+    democomp:
+      loadBalancer:
+        servers:
+          - url: "http://democomp-frontend:8080"
+    seed-api:
+      loadBalancer:
+        servers:
+          - url: "http://seed:8080"
+    messages-api:
+      loadBalancer:
+        servers:
+          - url: "http://messages:8080"
+    messages:
+      loadBalancer:
+        servers:
+          - url: "http://messages-frontend:8080"
+    root:
+      loadBalancer:
+        servers:
+          - url: "http://root:8080"

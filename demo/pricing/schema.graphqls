@@ -1,0 +1,15 @@
+type Price {
+  id: ID!
+  productnumber: String!
+  price: Float!
+  defined: Boolean!
+}
+
+type Query {
+  price(id: ID!): Price
+  prices: [Price!]!
+}
+
+type Mutation {
+  updatePrice(id: ID!, price: Float!): Price
+}

@@ -1,0 +1,49 @@
+@inject NavigationManager Navigation
+
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="@Navigation.BaseUri" />
+    <title>Calculator | DemoComp</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@@picocss/pico@@2.1.1/css/pico.min.css" />
+    <link rel="stylesheet" href="@(Links.Root)/assets/demo.css" />
+    <HeadOutlet />
+</head>
+<body>
+    <Routes @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    <script src="_framework/blazor.web.js" autostart="false"></script>
+    @* The signed-in user's name in the navigation (AUTH_ENABLED); the
+       navigation renders once the circuit is up, so wait for it. *@
+    <script>
+        fetch("auth/me", { credentials: "same-origin", cache: "no-store" })
+            .then(r => r.status === 200 ? r.json() : null)
+            .then(user => {
+                if (!user) return;
+                const fill = () => {
+                    const badges = document.querySelectorAll(".demo-user");
+                    for (const badge of badges) {
+                        badge.querySelector(".demo-user-name").textContent = user.name || user.username;
+                        badge.hidden = false;
+                    }
+                    return badges.length > 0;
+                };
+                if (!fill()) new MutationObserver((_, observer) => { if (fill()) observer.disconnect(); })
+                    .observe(document.body, { childList: true, subtree: true });
+            }).catch(() => {});
+    </script>
+    @* WebSockets without negotiation: the circuit stays on the replica that
+       accepted the connection, so no sticky sessions are needed. *@
+    <script>
+        Blazor.start({
+            circuit: {
+                configureSignalR: builder => builder.withUrl("_blazor", { skipNegotiation: true, transport: 1 })
+            }
+        });
+    </script>
+    <div id="blazor-error-ui" style="display: none" role="alert">
+        The connection was interrupted. <a href="">Reload the calculator</a>.
+    </div>
+</body>
+</html>

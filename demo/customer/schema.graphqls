@@ -1,0 +1,27 @@
+scalar Time
+
+type Customer {
+  id: ID!
+  name: String!
+  email: String!
+  phone: String!
+  updatedAt: Time!
+  deleted: Boolean!
+}
+
+type Query {
+  customer(id: ID!): Customer
+  customers: [Customer!]!
+}
+
+input CustomerInput {
+  name: String
+  email: String
+  phone: String
+}
+
+type Mutation {
+  createCustomer(name: String!, email: String!, phone: String!): Customer!
+  updateCustomer(id: ID!, name: String, email: String, phone: String): Customer
+  deleteCustomer(id: ID!): Boolean!
+}

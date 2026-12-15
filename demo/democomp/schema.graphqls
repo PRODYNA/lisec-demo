@@ -1,0 +1,49 @@
+scalar Time
+
+type CustomerHistory {
+  id: ID!
+  customerId: ID!
+  originId: ID!
+  email: String!
+  operation: String!
+  origin: String!
+  timestamp: Time!
+}
+
+type Customer {
+  id: ID!
+  originIds: [ID!]!
+  email: String!
+  deleted: Boolean!
+  orders: [Order!]!
+}
+
+type Product {
+  id: ID!
+  originId: ID!
+  productId: String!
+  deleted: Boolean!
+  priceDefined: Boolean!
+}
+
+type Order {
+  id: ID!
+  originId: ID!
+  customer: Customer!
+  productOriginId: String!
+  deleted: Boolean!
+  product: Product
+}
+
+type Query {
+  customerHistory(customerId: ID): [CustomerHistory!]!
+  currentCustomers: [Customer!]!
+  products: [Product!]!
+  orders: [Order!]!
+}
+
+type Subscription {
+  customerHistoryChanged: CustomerHistory!
+  productChanged: Product!
+  orderChanged: Order!
+}

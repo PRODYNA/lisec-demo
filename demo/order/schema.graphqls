@@ -1,0 +1,25 @@
+type Order {
+  id: ID!
+  email: String!
+  productId: String!
+  amount: Int!
+  deleted: Boolean!
+}
+
+type PricedProduct {
+  productId: String!
+  name: String!
+  price: Float!
+}
+
+type Query {
+  availableProducts: [PricedProduct!]!
+  order(id: ID!): Order
+  orders: [Order!]!
+}
+
+type Mutation {
+  createOrder(email: String!, productId: String!, amount: Int!): Order!
+  updateOrder(id: ID!, email: String, productId: String, amount: Int): Order
+  deleteOrder(id: ID!): Boolean!
+}

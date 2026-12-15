@@ -1,0 +1,33 @@
+# Merged with config.yaml by the default Compose setup. Only logs and traces
+# go to Datadog; metrics stay in OpenObserve.
+processors:
+  resourcedetection/datadog:
+    detectors: [env]
+    timeout: 2s
+    override: false
+
+exporters:
+  otlp_http/datadog:
+    endpoint: https://otlp.${env:DD_SITE}
+    headers:
+      dd-api-key: ${env:DD_API_KEY}
+      compute_stats: "true"
+    compression: zstd
+    compression_params:
+      level: 3
+    sending_queue:
+      batch:
+        sizer: bytes
+        min_size: 2097152
+        max_size: 4194304
+
+service:
+  pipelines:
+    logs/datadog:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/demo, filter/health-access-logs, resourcedetection/datadog]
+      exporters: [otlp_http/datadog]
+    traces/datadog:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/demo, resourcedetection/datadog]
+      exporters: [otlp_http/datadog]

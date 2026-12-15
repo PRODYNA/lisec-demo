@@ -1,0 +1,606 @@
+x-servicebus-connection: &servicebus-connection "Endpoint=sb://servicebus;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+
+x-telemetry-environment: &telemetry-environment
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+
+services:
+  traefik:
+    image: traefik:v3.7.19
+    stop_grace_period: 25s
+    environment:
+      DOCKER_API_VERSION: "1.44"
+    command:
+      - --providers.file.filename=/config/traefik.yaml
+      - --entrypoints.web.address=:80
+      - --tracing.servicename=traefik
+      - --tracing.samplerate=1.0
+      - --tracing.otlp.http.endpoint=http://otel-collector:4318/v1/traces
+      - --metrics.otlp.servicename=traefik
+      - --metrics.otlp.http.endpoint=http://otel-collector:4318/v1/metrics
+      - --metrics.otlp.addrouterslabels=true
+      - --experimental.otlplogs=true
+      - --log.format=json
+      - --log.otlp.servicename=traefik
+      - --log.otlp.http.endpoint=http://otel-collector:4318/v1/logs
+      - --accesslog.format=json
+      - --accesslog.fields.headers.defaultmode=drop
+      - --accesslog.otlp.servicename=traefik
+      - --accesslog.otlp.http.endpoint=http://otel-collector:4318/v1/logs
+    depends_on:
+      otel-collector:
+        condition: service_started
+    ports:
+      - "${DEMO_PORT:-8080}:80"
+    volumes:
+      - ./traefik/traefik.yaml:/config/traefik.yaml:ro
+    networks:
+      - demo
+
+  postgres:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_DB: democomp
+      POSTGRES_USER: democomp
+      POSTGRES_PASSWORD: democomp
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U democomp -d democomp"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - demo
+
+  servicebus-sql:
+    image: mcr.microsoft.com/azure-sql-edge:1.0.7
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SERVICEBUS_SQL_PASSWORD:-DemoComp-demo-only1!}"
+    volumes:
+      - servicebus-sql-data:/var/opt/mssql
+    networks:
+      - demo
+
+  # Local Azure Service Bus emulator. Entities come from servicebus/config.json;
+  # docker-compose.azure.yaml replaces it with a real namespace.
+  servicebus:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1
+    environment:
+      SQL_SERVER: servicebus-sql
+      MSSQL_SA_PASSWORD: "${SERVICEBUS_SQL_PASSWORD:-DemoComp-demo-only1!}"
+      ACCEPT_EULA: "Y"
+    ports:
+      - "127.0.0.1:5672:5672"
+    volumes:
+      - ./servicebus/config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+    depends_on:
+      servicebus-sql:
+        condition: service_started
+    networks:
+      - demo
+
+  # The emulator image has no shell for a healthcheck, so this one-shot
+  # container waits for its health endpoint before messaging services start.
+  servicebus-ready:
+    image: curlimages/curl:8.20.0
+    entrypoint: ["/bin/sh", "-c", "until curl -sf http://servicebus:5300/health; do sleep 2; done"]
+    depends_on:
+      servicebus:
+        condition: service_started
+    networks:
+      - demo
+
+  openobserve:
+    image: public.ecr.aws/zinclabs/openobserve:v1.1.2
+    environment:
+      ZO_ROOT_USER_EMAIL: "${OPENOBSERVE_EMAIL:-admin@example.com}"
+      ZO_ROOT_USER_PASSWORD: "${OPENOBSERVE_PASSWORD:-DemoComp-demo-only1!}"
+      ZO_DATA_DIR: /data
+      ZO_BASE_URI: /observability
+    volumes:
+      - openobserve-data:/data
+    networks:
+      - demo
+
+  openobserve-dashboards:
+    image: curlimages/curl:8.20.0
+    entrypoint: ["/bin/sh", "/provision.sh"]
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/provisioned"]
+      interval: 2s
+      timeout: 2s
+      retries: 90
+    environment:
+      DEPLOYMENT_ENVIRONMENT: local
+      OPENOBSERVE_URL: http://openobserve:5080/observability
+      OPENOBSERVE_EMAIL: "${OPENOBSERVE_EMAIL:-admin@example.com}"
+      OPENOBSERVE_PASSWORD: "${OPENOBSERVE_PASSWORD:-DemoComp-demo-only1!}"
+    volumes:
+      - ./openobserve/provision.sh:/provision.sh:ro
+      - ./openobserve/dashboards:/dashboards:ro
+    depends_on:
+      openobserve:
+        condition: service_started
+    networks:
+      - demo
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    command:
+      - --config=/etc/otelcol/config.yaml
+      - --config=/etc/otelcol/datadog.yaml
+    environment:
+      # Set on all telemetry (Datadog's env tag), replacing what senders report.
+      DEPLOYMENT_ENVIRONMENT: local
+      OPENOBSERVE_EMAIL: "${OPENOBSERVE_EMAIL:-admin@example.com}"
+      OPENOBSERVE_PASSWORD: "${OPENOBSERVE_PASSWORD:-DemoComp-demo-only1!}"
+      POSTGRES_USER: democomp
+      POSTGRES_PASSWORD: democomp
+      DD_API_KEY: "${DD_API_KEY:?Set DD_API_KEY in demo/.env}"
+      DD_SITE: "${DD_SITE:-datadoghq.eu}"
+      OTEL_RESOURCE_ATTRIBUTES: "host.name=${DD_HOST_NAME:?Set DD_HOST_NAME in demo/.env}"
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:13133:13133"
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      - ./otel-collector/datadog.yaml:/etc/otelcol/datadog.yaml:ro
+    depends_on:
+      openobserve:
+        condition: service_started
+    networks:
+      - demo
+
+  customer:
+    stop_grace_period: 25s
+    build:
+      context: ./customer
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      MAIN_PATH: /customer/api
+      DATABASE_URL: postgres://democomp:democomp@postgres:5432/customer?sslmode=disable&search_path=customer
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: customer
+      HTTP_PORT: "8080"
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.customer-api.rule: "PathPrefix(`/customer/api`)"
+      traefik.http.routers.customer-api.priority: "100"
+      traefik.http.routers.customer-api.entrypoints: "web"
+      traefik.http.services.customer-api.loadbalancer.server.port: "8080"
+    networks:
+      - demo
+
+  product:
+    stop_grace_period: 25s
+    build:
+      context: ./product
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      MAIN_PATH: /product/api
+      DATABASE_URL: postgres://democomp:democomp@postgres:5432/product?sslmode=disable&search_path=product
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: product
+      HTTP_PORT: "8080"
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+    networks:
+      - demo
+
+  pricing:
+    stop_grace_period: 25s
+    build:
+      context: ./pricing
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      MAIN_PATH: /pricing/api
+      DATABASE_URL: postgresql://democomp:democomp@postgres:5432/pricing?sslmode=disable&search_path=pricing
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: pricing
+      SERVICEBUS_PRODUCT_TOPIC: product
+      SERVICEBUS_SUBSCRIPTION: pricing
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      HTTP_PORT: "8080"
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+      product:
+        condition: service_started
+    networks:
+      - demo
+
+  order:
+    stop_grace_period: 25s
+    build:
+      context: ./order
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      MAIN_PATH: /order/api
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      PRICING_API_URL: http://pricing:8080/pricing/api/graphql
+      DATABASE_URL: postgres://democomp:democomp@postgres:5432/order?sslmode=disable&search_path=order
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: order
+      HTTP_PORT: "8080"
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+      product:
+        condition: service_started
+      pricing:
+        condition: service_started
+    networks:
+      - demo
+
+  democomp:
+    stop_grace_period: 25s
+    build:
+      context: ./democomp
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      MAIN_PATH: /democomp/api
+      DATABASE_URL: postgres://democomp:democomp@postgres:5432/democomp?sslmode=disable&search_path=democomp
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: democomp
+      SERVICEBUS_CUSTOMER_TOPIC: customer
+      SERVICEBUS_PRODUCT_TOPIC: product
+      SERVICEBUS_ORDER_TOPIC: order
+      SERVICEBUS_PRICING_TOPIC: pricing
+      SERVICEBUS_SUBSCRIPTION: democomp
+      CUSTOMER_API_URL: http://customer:8080/customer/api/graphql
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      ORDER_API_URL: http://order:8080/order/api/graphql
+      PRICING_API_URL: http://pricing:8080/pricing/api/graphql
+      HTTP_PORT: "8080"
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+      customer:
+        condition: service_started
+      product:
+        condition: service_started
+      order:
+        condition: service_started
+      pricing:
+        condition: service_started
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.democomp-api.rule: "PathPrefix(`/democomp/api`)"
+      traefik.http.routers.democomp-api.priority: "100"
+      traefik.http.routers.democomp-api.entrypoints: "web"
+      traefik.http.services.democomp-api.loadbalancer.server.port: "8080"
+    networks:
+      - demo
+
+  seed:
+    stop_grace_period: 25s
+    build:
+      context: ./seed
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      DATABASE_URL: postgres://democomp:democomp@postgres:5432/seed?sslmode=disable
+      CUSTOMER_API_URL: http://customer:8080/customer/api/graphql
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      ORDER_API_URL: http://order:8080/order/api/graphql
+      PRICING_API_URL: http://pricing:8080/pricing/api/graphql
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      customer:
+        condition: service_started
+      product:
+        condition: service_started
+      order:
+        condition: service_started
+      pricing:
+        condition: service_started
+    networks:
+      - demo
+
+  customer-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./customer-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      CUSTOMER_API_URL: http://customer:8080/customer/api/graphql
+      MAIN_PATH: /customer
+    depends_on:
+      otel-collector:
+        condition: service_started
+      customer:
+        condition: service_started
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.customer.rule: "PathPrefix(`/customer`)"
+      traefik.http.routers.customer.priority: "10"
+      traefik.http.routers.customer.entrypoints: "web"
+      traefik.http.services.customer.loadbalancer.server.port: "8080"
+    networks:
+      - demo
+
+  product-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./product-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      MAIN_PATH: /product
+    depends_on:
+      otel-collector:
+        condition: service_started
+      product:
+        condition: service_started
+    networks:
+      - demo
+
+  pricing-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./pricing-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      PRICING_API_URL: http://pricing:8080/pricing/api/graphql
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      MAIN_PATH: /pricing
+    depends_on:
+      otel-collector:
+        condition: service_started
+      pricing:
+        condition: service_started
+      product:
+        condition: service_started
+    networks:
+      - demo
+
+  calculator:
+    stop_grace_period: 25s
+    build:
+      context: ./calculator
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      MAIN_PATH: /calculator/api
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_PUBLISH_TOPIC: calculation
+      DATABASE_URL: Host=postgres;Database=calculator;Username=democomp;Password=democomp;Search Path=calculator
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      PRICING_API_URL: http://pricing:8080/pricing/api/graphql
+    depends_on:
+      otel-collector:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+      product:
+        condition: service_started
+      pricing:
+        condition: service_started
+    networks:
+      - demo
+
+  calculator-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./calculator-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      MAIN_PATH: /calculator
+      CALCULATOR_API_URL: http://calculator:8080/calculator/api/graphql
+      VALKEY_ADDRESS: valkey:6379
+    depends_on:
+      otel-collector:
+        condition: service_started
+      calculator:
+        condition: service_started
+      valkey:
+        condition: service_healthy
+    networks:
+      - demo
+
+  order-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./order-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      ORDER_API_URL: http://order:8080/order/api/graphql
+      MAIN_PATH: /order
+    depends_on:
+      otel-collector:
+        condition: service_started
+      order:
+        condition: service_started
+    networks:
+      - demo
+
+  democomp-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./democomp-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      DEMOCOMP_API_URL: http://democomp:8080/democomp/api/graphql
+      CUSTOMER_API_URL: http://customer:8080/customer/api/graphql
+      ORDER_API_URL: http://order:8080/order/api/graphql
+      PRODUCT_API_URL: http://product:8080/product/api/graphql
+      MAIN_PATH: /democomp
+    depends_on:
+      otel-collector:
+        condition: service_started
+      democomp:
+        condition: service_started
+      customer:
+        condition: service_started
+      order:
+        condition: service_started
+      product:
+        condition: service_started
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.democomp.rule: "PathPrefix(`/democomp`)"
+      traefik.http.routers.democomp.priority: "10"
+      traefik.http.routers.democomp.entrypoints: "web"
+      traefik.http.services.democomp.loadbalancer.server.port: "8080"
+    networks:
+      - demo
+
+  valkey:
+    image: valkey/valkey:9.2.1-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - demo
+
+  # Consumes every topic into a Valkey stream and serves the feed; replicas
+  # compete for deliveries and share the stream.
+  messages:
+    stop_grace_period: 25s
+    build:
+      context: ./messages
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      MAIN_PATH: /messages/api
+      SERVICEBUS_CONNECTION_STRING: *servicebus-connection
+      SERVICEBUS_TOPICS: customer,product,pricing,calculation,order,democomp
+      SERVICEBUS_SUBSCRIPTION: messages
+      VALKEY_ADDRESS: valkey:6379
+    depends_on:
+      otel-collector:
+        condition: service_started
+      valkey:
+        condition: service_healthy
+      servicebus-ready:
+        condition: service_completed_successfully
+    networks:
+      - demo
+
+  messages-frontend:
+    stop_grace_period: 25s
+    build:
+      context: ./messages-frontend
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      MAIN_PATH: /messages
+      MESSAGES_API_URL: http://messages:8080/messages/api
+    depends_on:
+      otel-collector:
+        condition: service_started
+      messages:
+        condition: service_started
+    networks:
+      - demo
+
+  root:
+    stop_grace_period: 25s
+    build:
+      context: ./root
+      args:
+        VERSION: ${VERSION:-undefined}
+    environment:
+      <<: *telemetry-environment
+      HTTP_PORT: "8080"
+      OPENOBSERVE_EMAIL: "${OPENOBSERVE_EMAIL:-admin@example.com}"
+      OPENOBSERVE_PASSWORD: "${OPENOBSERVE_PASSWORD:-DemoComp-demo-only1!}"
+    depends_on:
+      otel-collector:
+        condition: service_started
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.root.rule: "PathPrefix(`/`)"
+      traefik.http.routers.root.priority: "1"
+      traefik.http.routers.root.entrypoints: "web"
+      traefik.http.services.root.loadbalancer.server.port: "8080"
+    networks:
+      - demo
+
+networks:
+  demo:
+
+volumes:
+  valkey-data:
+  postgres-data:
+  servicebus-sql-data:
+  openobserve-data:

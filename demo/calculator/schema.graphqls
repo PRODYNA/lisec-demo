@@ -1,0 +1,58 @@
+"""
+Exact base-10 value within the C# decimal range. No currency or rounding rule.
+"""
+scalar Decimal
+scalar DateTime
+
+type Product {
+  "Source product UUID, used to identify a calculation line."
+  id: ID!
+  productId: String!
+  name: String!
+  "Null when the product has no defined price. Zero is a valid price."
+  price: Decimal
+}
+
+input CalculationItemInput {
+  productId: ID!
+  "Non-negative quantity, from zero to 2147483647."
+  amount: Int!
+}
+
+type CalculationLine {
+  product: Product!
+  amount: Int!
+  lineTotal: Decimal!
+}
+
+type Calculation {
+  lines: [CalculationLine!]!
+  total: Decimal!
+  "Opaque signed snapshot. Pass to saveCalculation to preserve this exact result."
+  snapshot: String!
+}
+
+type SavedCalculation {
+  id: ID!
+  created: DateTime!
+  calculation: Calculation!
+}
+
+type Mutation {
+  "Saves a snapshot and durably queues its calculation.created event. Repeating the same snapshot is idempotent."
+  saveCalculation(snapshot: String!): SavedCalculation!
+  "Permanently deletes a saved calculation. Returns false if it no longer exists."
+  deleteCalculation(id: ID!): Boolean!
+}
+
+type Query {
+  savedCalculations: [SavedCalculation!]!
+  "Loads current active products and joins prices by case-sensitive business product number."
+  products: [Product!]!
+  """
+  Calculates against current source prices without storing anything.
+  Rejects duplicate product UUIDs, unknown products, undefined prices, negative
+  amounts and values exceeding the decimal range. An empty list totals zero.
+  """
+  calculate(items: [CalculationItemInput!]!): Calculation!
+}

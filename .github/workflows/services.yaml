@@ -1,0 +1,68 @@
+name: services
+
+# Tests the services a change affects and builds their images (service.yaml per
+# app). One workflow for all services, because a change often touches several
+# of them at once (Dependabot).
+on:
+  pull_request:
+    paths: &paths
+      - demo/**
+      - .github/workflows/service.yaml
+      - .github/workflows/services.yaml
+      - .github/scripts/affected-services.sh
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch: # builds every service
+
+permissions:
+  contents: read
+
+# A newer run of a pull request cancels the older one. On main every run builds
+# its own commit.
+concurrency:
+  group: services-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The services the change affects (.github/scripts/affected-services.sh) and
+  # all their apps (<service> and <service>-frontend).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      apps: ${{ steps.affected.outputs.apps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Affected services and apps
+        id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            services="$(.github/scripts/affected-services.sh --all)"
+          else
+            services="$(git diff --name-only "$BASE" HEAD | .github/scripts/affected-services.sh)"
+          fi
+          apps="$(for s in $services; do
+            echo "$s"
+            if [ -f "demo/$s-frontend/Dockerfile" ]; then echo "$s-frontend"; fi
+          done)"
+          echo "apps=$(printf '%s\n' $apps | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
+          echo "Services: ${services:-none}" | tr '\n' ' ' >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: changes
+    if: ${{ needs.changes.outputs.apps != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+    uses: ./.github/workflows/service.yaml
+    permissions:
+      contents: read
+    with:
+      service: ${{ matrix.app }}

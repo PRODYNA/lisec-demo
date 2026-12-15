@@ -1,0 +1,96 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  basicauth/openobserve:
+    client_auth:
+      username: ${env:OPENOBSERVE_EMAIL}
+      password: ${env:OPENOBSERVE_PASSWORD}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  postgresql:
+    endpoint: ${env:POSTGRES_ENDPOINT:-postgres:5432}
+    transport: tcp
+    username: ${env:POSTGRES_USER}
+    password: ${env:POSTGRES_PASSWORD}
+    # One database per service (postgres/init.sql, the postgres chart).
+    databases: [calculator, customer, democomp, order, pricing, product, seed]
+    collection_interval: 15s
+    tls:
+      insecure: true
+    metrics:
+      postgresql.blks_hit:
+        enabled: true
+      postgresql.blks_read:
+        enabled: true
+      postgresql.deadlocks:
+        enabled: true
+      postgresql.tup_deleted:
+        enabled: true
+      postgresql.tup_fetched:
+        enabled: true
+      postgresql.tup_inserted:
+        enabled: true
+      postgresql.tup_returned:
+        enabled: true
+      postgresql.tup_updated:
+        enabled: true
+
+processors:
+  resource/demo:
+    attributes:
+      - key: deployment.environment.name
+        value: ${env:DEPLOYMENT_ENVIRONMENT:-demo}
+        action: upsert
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  filter/health-access-logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'body == "HTTP request completed" and IsMatch(attributes["path"], "^/(health|healthz|ready|readyz|live|livez)/?$")'
+        - 'resource.attributes["service.name"] == "traefik" and IsMatch(body, "\"RequestPath\":\"/observability([/?]|\"|$)")'
+  # Traefik's http.client.request.duration carries the address of each
+  # backend container, and Traefik keeps exporting every address it has seen until it
+  # restarts, so the histogram grows with every rollout. traefik_service_*
+  # has the same durations per service.
+  filter/traefik-client-duration:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] == "traefik" and name == "http.client.request.duration"'
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  otlp_http/openobserve:
+    # OpenObserve's base URL including its base path (ZO_BASE_URI).
+    endpoint: ${env:OPENOBSERVE_ENDPOINT:-http://openobserve:5080/observability}/api/default
+    auth:
+      authenticator: basicauth/openobserve
+    headers:
+      stream-name: default
+
+service:
+  extensions: [health_check, basicauth/openobserve]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/demo, filter/health-access-logs, batch]
+      exporters: [otlp_http/openobserve]
+    metrics:
+      receivers: [otlp, postgresql]
+      processors: [memory_limiter, resource/demo, filter/traefik-client-duration, batch]
+      exporters: [otlp_http/openobserve]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/demo, batch]
+      exporters: [otlp_http/openobserve]

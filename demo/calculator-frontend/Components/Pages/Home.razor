@@ -1,0 +1,242 @@
+@page "/"
+@implements IDisposable
+@inject CalculatorClient Client
+@inject ILogger<Home> Logger
+@inject NavigationManager Navigation
+@using System.Diagnostics
+
+<header class="site-header"><nav class="container">
+    <a class="brand" href="@(Links.Root)/"><span class="brand-mark">D</span> DemoComp <span class="brand-sub">/ demo</span></a>
+    <ul><li><a href="@Links.Service("product")">Products</a></li><li><a href="@Links.Service("pricing")">Pricing</a></li>
+        <li><a href="@Navigation.BaseUri" aria-current="page">Calculator</a></li></ul>
+    <span class="demo-user" hidden><span class="demo-user-name"></span> <a class="demo-user-signout" href="auth/logout">Sign out</a></span>
+</nav></header>
+<main class="container">
+    <header class="page-heading"><span class="eyebrow">CALCULATOR</span><h1>Calculate a total.</h1>
+        <p>Change amounts to calculate line prices and the total, then save a snapshot to keep it.</p></header>
+    @if (error is not null)
+    {
+        <article class="panel" role="alert">@error <button @onclick="Load">Reload products</button></article>
+    }
+    <article class="panel">
+        <div class="panel-heading"><div><h2>Products and prices</h2>
+            <p>Calculations use current prices from the calculator API.</p></div></div>
+        @if (products is null)
+        {
+            <p>@(pending ? "Loading products..." : "Products are unavailable.")</p>
+        }
+        else if (products.Length == 0)
+        {
+            <p class="empty">No products yet. <a href="@Links.Service("product")">Add a product</a>, then reload this page.</p>
+        }
+        else
+        {
+            <div class="table-wrap"><table>
+                <thead><tr><th>Product number</th><th>Product name</th><th>Price</th><th>Amount</th><th>Line total</th></tr></thead>
+                <tbody>
+                @foreach (var product in products)
+                {
+                    <tr @key="product.Id"><td>@product.ProductId</td><td class="product-value">@product.Name</td>
+                        <td>@(product.Price is { } price ? Format(price) : "Not defined")</td>
+                        @if (product.Price is not null)
+                        {
+                            <td><label class="visually-hidden" for="@("amount-" + product.Id)">Amount for @product.Name</label>
+                                <input id="@("amount-" + product.Id)" type="number" min="0" max="2147483647" step="1"
+                                       value="@amounts[product.Id]" @oninput="args => Change(product.Id, args)" /></td>
+                            <td>@(calculation?.Lines.FirstOrDefault(line => line.Product.Id == product.Id) is { } line ? Format(line.LineTotal) : "Unavailable")</td>
+                        }
+                        else
+                        {
+                            <td>Unavailable</td><td>Unavailable</td>
+                        }
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+            <p><strong>Total: <output aria-live="polite">@(pending ? "Calculating..." : calculation is null ? "Unavailable" : Format(calculation.Total))</output></strong></p>
+            <button @onclick="Save" disabled="@(pending || saving || calculation is null || calculation.Snapshot == "" || calculation.Snapshot == savedSnapshot)">Save calculation</button>
+        }
+    </article>
+    <article class="panel" id="saved-calculations">
+        <div class="panel-heading"><h2>Saved calculations</h2><button @onclick="LoadSaved" disabled="@saving">Refresh saved calculations</button></div>
+        @if (savedError is not null) { <p role="alert">@savedError</p> }
+        @if (saved is null) { <p>Saved calculations are unavailable or loading.</p> }
+        else if (saved.Length == 0) { <p>No saved calculations yet.</p> }
+        else
+        {
+            @foreach (var entry in saved)
+            {
+                <section @key="entry.Id" data-saved-calculation="@entry.Id">
+                    <h3>Saved @entry.Created.ToUniversalTime().ToString("u")</h3>
+                    <div class="table-wrap"><table><thead><tr><th>Product number</th><th>Product name</th><th>Unit price</th><th>Amount</th><th>Line total</th></tr></thead><tbody>
+                    @foreach (var line in entry.Calculation.Lines)
+                    {
+                        <tr><td>@line.Product.ProductId</td><td>@line.Product.Name</td><td>@Format(line.Product.Price!.Value)</td><td>@line.Amount</td><td>@Format(line.LineTotal)</td></tr>
+                    }
+                    </tbody></table></div>
+                    <p><strong>Saved total: @Format(entry.Calculation.Total)</strong></p>
+                    <button class="delete-button" @onclick="() => Delete(entry.Id)" disabled="@saving">Delete calculation</button>
+                </section>
+            }
+        }
+    </article>
+</main>
+
+@code {
+    private Product[]? products;
+    private readonly Dictionary<string, string> amounts = new(StringComparer.Ordinal);
+    private Calculation? calculation;
+    private string? error;
+    private bool pending;
+    private SavedCalculation[]? saved;
+    private string? savedError;
+    private string? savedSnapshot;
+    private bool saving;
+    private long revision;
+    private readonly CancellationTokenSource lifetime = new();
+
+    protected override Task OnInitializedAsync() => Task.WhenAll(Load(), LoadSaved());
+
+    private async Task LoadSaved()
+    {
+        using var activity = Telemetry.Activities.StartActivity("View saved calculations");
+        try
+        {
+            saved = await Client.Saved(lifetime.Token);
+            savedError = null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested) return;
+            activity?.SetStatus(ActivityStatusCode.Error, "Saved calculations unavailable");
+            Logger.LogError(ex, "Load saved calculations");
+            savedError = "Saved calculations could not be loaded. Please refresh.";
+        }
+    }
+
+    private async Task Save()
+    {
+        var snapshot = calculation?.Snapshot;
+        if (pending || saving || string.IsNullOrEmpty(snapshot) || snapshot == savedSnapshot) return;
+        using var activity = Telemetry.Activities.StartActivity("Save calculator snapshot");
+        Telemetry.Actions.Add(1, new KeyValuePair<string, object?>("action", "save"));
+        saving = true;
+        try
+        {
+            var entry = await Client.Save(snapshot, lifetime.Token);
+            saved = new[] { entry }.Concat((saved ?? []).Where(item => item.Id != entry.Id)).ToArray();
+            savedSnapshot = snapshot;
+            savedError = null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested) return;
+            activity?.SetStatus(ActivityStatusCode.Error, "Save failed");
+            Logger.LogError(ex, "Save calculation");
+            savedError = "The calculation could not be saved. Please retry, or calculate again if it is no longer valid.";
+        }
+        finally { saving = false; }
+    }
+
+    private async Task Delete(string id)
+    {
+        if (saving) return;
+        using var activity = Telemetry.Activities.StartActivity("Delete calculator snapshot");
+        Telemetry.Actions.Add(1, new KeyValuePair<string, object?>("action", "delete"));
+        saving = true;
+        try
+        {
+            var deleted = await Client.Delete(id, lifetime.Token);
+            saved = saved?.Where(item => item.Id != id).ToArray();
+            savedError = deleted ? null : "This calculation had already been deleted.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested) return;
+            activity?.SetStatus(ActivityStatusCode.Error, "Delete failed");
+            Logger.LogError(ex, "Delete calculation");
+            savedError = "The calculation could not be deleted. Please retry.";
+        }
+        finally { saving = false; }
+    }
+
+    private async Task Load()
+    {
+        using var activity = Telemetry.Activities.StartActivity("View calculator products");
+        Telemetry.Actions.Add(1, new KeyValuePair<string, object?>("action", "load"));
+        var current = ++revision;
+        error = null;
+        pending = true;
+        calculation = null;
+        try
+        {
+            var loaded = await Client.Products(lifetime.Token);
+            if (current != revision) return;
+            products = loaded;
+            amounts.Clear();
+            foreach (var product in loaded.Where(product => product.Price is not null))
+                amounts.Add(product.Id, "0");
+            calculation = new Calculation(loaded.Where(product => product.Price is not null)
+                .Select(product => new Line(product, 0, 0)).ToArray(), 0);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested || current != revision) return;
+            Logger.LogError(ex, "Load calculator products");
+            activity?.SetStatus(ActivityStatusCode.Error, "Catalog unavailable");
+            error = "Products could not be loaded. Please try again.";
+            products = null;
+        }
+        finally
+        {
+            if (current == revision) pending = false;
+        }
+    }
+
+    private async Task Change(string id, ChangeEventArgs args)
+    {
+        using var activity = Telemetry.Activities.StartActivity("Change calculator amount");
+        Telemetry.Actions.Add(1, new KeyValuePair<string, object?>("action", "calculate"));
+        amounts[id] = args.Value?.ToString() ?? "";
+        var current = ++revision;
+        calculation = null;
+        error = null;
+        pending = false;
+        var items = new List<Item>();
+        foreach (var entry in amounts)
+        {
+            if (!int.TryParse(entry.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) || amount < 0)
+            {
+                error = "Enter a non-negative whole amount up to 2147483647.";
+                activity?.SetStatus(ActivityStatusCode.Error, "Invalid amount");
+                Logger.LogWarning("Calculator amount must be a non-negative integer");
+                return;
+            }
+            items.Add(new Item(entry.Key, amount));
+        }
+        pending = true;
+        try
+        {
+            var result = await Client.Calculate(items.ToArray(), lifetime.Token);
+            if (current != revision) return;
+            calculation = result;
+            if (products is not null)
+                products = products.Select(product =>
+                    result.Lines.FirstOrDefault(line => line.Product.Id == product.Id)?.Product ?? product).ToArray();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested || current != revision) return;
+            Logger.LogError(ex, "Calculate product totals");
+            activity?.SetStatus(ActivityStatusCode.Error, "Calculation failed");
+            error = "The total could not be calculated. Reload products and try again.";
+        }
+        finally
+        {
+            if (current == revision) pending = false;
+        }
+    }
+
+    private static string Format(decimal value) => value.ToString("G29", CultureInfo.InvariantCulture);
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}
